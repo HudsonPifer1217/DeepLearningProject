@@ -1,0 +1,19 @@
+{
+  "candidate": "lr1e-3_drop0.3",
+  "hp": {
+    "widths": [
+      32,
+      64,
+      96,
+      128
+    ],
+    "stem_kernel": 15,
+    "kernel": 7,
+    "dropout": 0.3,
+    "lr": 0.001,
+    "batch": 128,
+    "max_epochs": 30,
+    "patience": 5,
+    "lr_patience": 2
+  }
+}

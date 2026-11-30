@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from sklearn.metrics import roc_auc_score
 from evaluate import (cutoff_at_specificity, point_metrics, bootstrap_indices, evaluate,
-                      paired_difference, fmt_ci)
+                      paired_difference, fmt_ci, fold_spread)
 
 rng = np.random.default_rng(0)
 
@@ -101,3 +101,15 @@ def test_paired_difference_zero_for_identical_models_and_detects_a_real_gap():
 def test_fmt_ci():
     assert fmt_ci(0.9271, 0.915, 0.938) == "0.927 [0.915, 0.938]"
     assert fmt_ci(0.745, 0.71, 0.779, pct=True) == "74.5% [71.0, 77.9]"
+
+
+def test_fold_spread_uses_each_folds_own_cutoff_and_summarizes():
+    y, p = make_data(6000, seed=4)
+    fold = np.repeat([0, 1, 2, -1], 1500)            # 3 held-out folds + a test block
+    p_folds = np.column_stack([p, p * 0.5, p ** 2])  # monotone transforms: same ranking, different scales
+    out = fold_spread(y, p_folds, fold, fold == -1)
+    assert list(out.index) == ["fold0", "fold1", "fold2", "mean", "sd"]
+    # a per-fold cutoff adapts to each model's scale, so test specificity stays near 95% for all three
+    assert (out.loc[["fold0", "fold1", "fold2"], "specificity"] > 0.92).all()
+    assert out.loc["fold1", "AUROC"] == pytest.approx(out.loc["fold0", "AUROC"])
+    assert out.loc["mean", "AUROC"] == pytest.approx(out.loc[["fold0", "fold1", "fold2"], "AUROC"].mean())
