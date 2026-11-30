@@ -1,12 +1,16 @@
 """Shared evaluation: every model (baselines and CNN) is scored by exactly this code.
 
-Protocol
-  1. Cutoff: chosen on the black-box set so that at least 95% of normal recordings score at or below it.
+Protocol (5-fold cross-validation on the dev set, 15% test set held out)
+  1. Cutoff: chosen on the out-of-fold (OOF) dev predictions, so that at least 95% of normal dev recordings
+     score at or below it. Every dev recording's OOF score comes from the fold model that never trained on it.
   2. Decision: a recording is flagged abnormal when p > cutoff. The cutoff is never re-tuned on test.
-  3. Metrics on test: AUROC, AUPRC, sensitivity, specificity, macro F1, and per-category recall
-     (fraction of recordings carrying each abnormal category that get flagged).
+  3. Test predictions: the average of the 5 fold models. Metrics on test: AUROC, AUPRC, sensitivity,
+     specificity, macro F1, and per-category recall (fraction of recordings carrying each abnormal
+     category that get flagged).
   4. 95% CIs: bootstrap that resamples *patients* (not recordings), because a patient's
      recordings are correlated. Paired differences reuse the same resamples for both models.
+  5. Fold spread: each fold model on its own (its cutoff from its own held-out fold) is also scored on
+     test, and the mean and SD over the 5 fold models show how much the result depends on the training data.
 """
 import numpy as np
 import pandas as pd
@@ -61,7 +65,8 @@ def _ci(samples, alpha=0.05):
 
 def evaluate(y_val, p_val, y_test, p_test, cats_test=None, groups_test=None, boot=None,
              n_boot=1000, seed=0):
-    """Full protocol for one model. Returns a dict:
+    """Full protocol for one model. (y_val, p_val) set the cutoff: pass the out-of-fold dev predictions.
+    Returns a dict:
        cutoff, point (Series), ci_low (Series), ci_high (Series), confusion (2x2 array: rows true 0/1)."""
     cutoff = cutoff_at_specificity(y_val, p_val)
     y_test, p_test = np.asarray(y_test), np.asarray(p_test)
@@ -79,7 +84,7 @@ def evaluate(y_val, p_val, y_test, p_test, cats_test=None, groups_test=None, boo
 
 
 def paired_difference(y_val, pa_val, pb_val, y_test, pa_test, pb_test, cats_test, boot):
-    """Metric(A) - Metric(B) on the same test recordings, each model using its own black-box cutoff.
+    """Metric(A) - Metric(B) on the same test recordings, each model using its own cutoff from (y_val, p_val).
     Returns a DataFrame (rows = metrics) with delta, 95% CI and whether the CI excludes 0."""
     ca, cb = cutoff_at_specificity(y_val, pa_val), cutoff_at_specificity(y_val, pb_val)
     y_test, pa_test, pb_test = map(np.asarray, (y_test, pa_test, pb_test))
@@ -101,3 +106,17 @@ def fmt_ci(point, lo, hi, pct=False):
     if pct:
         return f"{point:.1%} [{lo * 100:.1f}, {hi * 100:.1f}]"
     return f"{point:.3f} [{lo:.3f}, {hi:.3f}]"
+
+
+def fold_spread(y, p_folds, fold, test_mask, cats_test=None):
+    """Score each fold model separately: fold model k's cutoff comes from its own held-out fold
+    (fold == k), and it is applied to that model's test predictions. Returns a DataFrame with one row
+    per fold model plus 'mean' and 'sd' rows."""
+    y, p_folds, fold, test_mask = np.asarray(y), np.asarray(p_folds), np.asarray(fold), np.asarray(test_mask)
+    rows = {}
+    for k in range(p_folds.shape[1]):
+        held = fold == k
+        c = cutoff_at_specificity(y[held], p_folds[held, k])
+        rows[f"fold{k}"] = point_metrics(y[test_mask], p_folds[test_mask, k], c, cats_test)
+    out = pd.DataFrame(rows).T
+    return pd.concat([out, out.mean().to_frame("mean").T, out.std(ddof=1).to_frame("sd").T])
